@@ -1,18 +1,25 @@
-import pickle
-from torch.utils.data import DataLoader, Dataset
-import pandas as pd
-import numpy as np
 import torch
+import pickle
+import numpy as np
+import pandas as pd
+from torch.utils.data import DataLoader, Dataset
 
 
 class PM25_Dataset(Dataset):
-    def __init__(self, eval_length=36, target_dim=36, mode="train", validindex=0):
+    def __init__(
+        self,
+        eval_length=36,     # window length (length of the segment); for hourly data 36 is 1.5-day span
+        target_dim=36,      # number of time-serieses
+        mode="train",
+        validindex=0,       # which month is held out for validation
+    ):
         self.eval_length = eval_length
         self.target_dim = target_dim
 
         path = "./data/pm25/pm25_meanstd.pk"
         with open(path, "rb") as f:
-            self.train_mean, self.train_std = pickle.load(f)
+            self.train_mean, self.train_std = pickle.load(f)    # (one per feature) from the training set, for normalization
+
         if mode == "train":
             month_list = [1, 2, 4, 5, 7, 8, 10, 11]
             # 1st,4th,7th,10th months are excluded from histmask (since the months are used for creating missing patterns in test dataset)
@@ -24,32 +31,34 @@ class PM25_Dataset(Dataset):
             month_list = month_list[validindex : validindex + 1]
         elif mode == "test":
             month_list = [3, 6, 9, 12]
+
         self.month_list = month_list
 
         # create data for batch
-        self.observed_data = []  # values (separated into each month)
-        self.observed_mask = []  # masks (separated into each month)
-        self.gt_mask = []  # ground-truth masks (separated into each month)
-        self.index_month = []  # indicate month
-        self.position_in_month = []  # indicate the start position in month (length is the same as index_month)
-        self.valid_for_histmask = []  # whether the sample is used for histmask
-        self.use_index = []  # to separate train/valid/test
-        self.cut_length = []  # excluded from evaluation targets
+        self.observed_data = []         # values (separated into each month)
+        self.observed_mask = []         # masks (separated into each month)
+        self.gt_mask = []               # ground-truth masks (separated into each month)
+        self.index_month = []           # indicate month
+        self.position_in_month = []     # indicate the start position in month (length is the same as index_month)
+        self.valid_for_histmask = []    # whether the sample is used for histmask
+        self.use_index = []             # to separate train/valid/test
+        self.cut_length = []            # excluded from evaluation targets
 
-        df = pd.read_csv(
+        df = pd.read_csv(       # with NaN for missing values
             "./data/pm25/Code/STMVL/SampleData/pm25_ground.txt",
             index_col="datetime",
             parse_dates=True,
         )
-        df_gt = pd.read_csv(
+        df_gt = pd.read_csv(    # `df` with artificially removed values
             "./data/pm25/Code/STMVL/SampleData/pm25_missing.txt",
             index_col="datetime",
             parse_dates=True,
         )
+
         for i in range(len(month_list)):
             current_df = df[df.index.month == month_list[i]]
             current_df_gt = df_gt[df_gt.index.month == month_list[i]]
-            current_length = len(current_df) - eval_length + 1
+            current_length = len(current_df) - eval_length + 1  # number of time windows within month
 
             last_index = len(self.index_month)
             self.index_month += np.array([i] * current_length).tolist()
@@ -62,7 +71,9 @@ class PM25_Dataset(Dataset):
             # mask values for observed indices are 1
             c_mask = 1 - current_df.isnull().values
             c_gt_mask = 1 - current_df_gt.isnull().values
-            c_data = (
+            c_data = (  
+                # 1. NaNs replaced by 0 but multiplied by mask
+                # 2. standardization ensures noise magnitude is comparable across all features
                 (current_df.fillna(0).values - self.train_mean) / self.train_std
             ) * c_mask
 
@@ -71,8 +82,8 @@ class PM25_Dataset(Dataset):
             self.observed_data.append(c_data)
 
             if mode == "test":
+                # For test we don’t slide a 1-step window — we take non-overlapping 36-step intervals (to avoid double-counting imputation regions)
                 n_sample = len(current_df) // eval_length
-                # interval size is eval_length (missing values are imputed only once)
                 c_index = np.arange(
                     last_index, last_index + eval_length * n_sample, eval_length
                 )
@@ -96,15 +107,17 @@ class PM25_Dataset(Dataset):
             for i in range(len(self.index_month)):
                 while True:
                     ind += 1
+
                     if ind == len(self.index_month):
                         ind = 0
+
                     if self.valid_for_histmask[ind] == 1:
                         self.index_month_histmask.append(self.index_month[ind])
                         self.position_in_month_histmask.append(
                             self.position_in_month[ind]
                         )
                         break
-        else:  # dummy (histmask is only used for training)
+        else:
             self.index_month_histmask = self.index_month
             self.position_in_month_histmask = self.position_in_month
 
@@ -118,13 +131,13 @@ class PM25_Dataset(Dataset):
             "observed_data": self.observed_data[c_month][
                 c_index : c_index + self.eval_length
             ],
-            "observed_mask": self.observed_mask[c_month][
+            "observed_mask": self.observed_mask[c_month][   # for both train&valid/test, what truly exists in data
                 c_index : c_index + self.eval_length
             ],
-            "gt_mask": self.gt_mask[c_month][
+            "gt_mask": self.gt_mask[c_month][               # for valid/test, which values are held out and compared to ground truth
                 c_index : c_index + self.eval_length
             ],
-            "hist_mask": self.observed_mask[hist_month][
+            "hist_mask": self.observed_mask[hist_month][    # for train, simulate realistic hiding patterns - not used if `random`
                 hist_index : hist_index + self.eval_length
             ],
             "timepoints": np.arange(self.eval_length),
@@ -151,7 +164,7 @@ def get_dataloader(batch_size, device, validindex=0):
         dataset_valid, batch_size=batch_size, num_workers=1, shuffle=False
     )
 
-    scaler = torch.from_numpy(dataset.train_std).to(device).float()
+    std_scaler = torch.from_numpy(dataset.train_std).to(device).float()
     mean_scaler = torch.from_numpy(dataset.train_mean).to(device).float()
 
-    return train_loader, valid_loader, test_loader, scaler, mean_scaler
+    return train_loader, valid_loader, test_loader, std_scaler, mean_scaler

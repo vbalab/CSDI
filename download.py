@@ -7,6 +7,10 @@ import requests
 import pandas as pd
 import pickle
 
+headers = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+}
+
 os.makedirs("data/", exist_ok=True)
 if sys.argv[1] == "physio":
     url = "https://physionet.org/files/challenge-2012/1.0.0/set-a.tar.gz?download"
@@ -16,7 +20,7 @@ if sys.argv[1] == "physio":
 
 elif sys.argv[1] == "pm25":
     url = "https://www.microsoft.com/en-us/research/wp-content/uploads/2016/06/STMVL-Release.zip"
-    urlData = requests.get(url).content
+    urlData = requests.get(url, stream=True, headers=headers, allow_redirects=True).content
     filename = "data/STMVL-Release.zip"
     with open(filename, mode="wb") as f:
         f.write(urlData)
